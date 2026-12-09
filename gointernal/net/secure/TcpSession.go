@@ -3,7 +3,9 @@ package secure
 import (
 	"fmt"
 	"net"
+	"strings"
 	"sync"
+	"sync/atomic"
 
 	//"syscall"
 	"bufio"
@@ -29,6 +31,7 @@ type TcpSession struct {
 	in                *io.DataInputX
 	dest              int
 	LastConnectedTime int64
+	lastFlushedTime   atomic.Int64
 
 	RetryQueue *queue.RequestQueue
 }
@@ -133,6 +136,8 @@ func (this *TcpSession) open() (ret bool) {
 	conf.Log.Infoln("WA171", "PCODE=", secure.PCODE, " OID=", secure.OID, " ONAME=", secure.ONAME)
 	conf.Log.Infoln("WA174", "Net TCP: Connect to ", client.RemoteAddr().String())
 	this.LastConnectedTime = dateutil.SystemNow()
+	// Start the idle interval at the handshake, including on reconnect.
+	this.lastFlushedTime.Store(this.LastConnectedTime)
 
 	if conf.NetFailoverRetrySendDataEnabled {
 		// ignore result
@@ -380,6 +385,9 @@ func (this *TcpSession) Flush() (n int, err error) {
 	if err = this.wr.Flush(); err != nil {
 		return 0, err
 	}
+	if n > 0 {
+		this.lastFlushedTime.Store(dateutil.SystemNow())
+	}
 	return n, nil
 }
 func (this *TcpSession) Close() {
@@ -413,7 +421,14 @@ func (this *TcpSession) Read() (ret *TcpReturn) {
 	defer func() {
 		if x := recover(); x != nil {
 			ret = empty
-			conf.Log.Println("WA183 Read Recover ", x, "\n", string(debug.Stack()))
+			// DataInputX converts network errors to WA003 panic strings.
+			message := fmt.Sprint(x)
+			if strings.HasPrefix(message, "WA003 Read Error ") &&
+				(strings.HasSuffix(message, "err=EOF,") || strings.HasSuffix(message, ": i/o timeout,")) {
+				conf.Log.Println("WA183 Read Recover ", strings.ReplaceAll(strings.ReplaceAll(message, "\n", " "), "\r", " "))
+			} else {
+				conf.Log.Println("WA183 Read Recover ", x, "\n", string(debug.Stack()))
+			}
 			this.Close()
 		}
 	}()
