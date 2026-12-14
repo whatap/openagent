@@ -125,6 +125,7 @@ func (this *SecureTcpClient) ApplyConfig(c config.Config) {
 	o.QueueTcpSenderThreadCount = c.GetInt("queue_tcp_sender_thread_count", 2)
 
 	o.TimeSyncIntervalMs = c.GetLong("time_sync_interval_ms", 30000)
+	o.TcpKeepaliveIntervalMs = c.GetLong("tcp_keepalive_interval_ms", 60000)
 
 	o.DebugTcpSendEnabled = c.GetBoolean("debug_tcpsend_enabled", false)
 	o.DebugTcpSendPacks = c.GetStringArray("debug_tcpsend_packs", "CounterPack1", ",")

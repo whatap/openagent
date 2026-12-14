@@ -50,7 +50,8 @@ type tcpSessionConfig struct {
 	QueueLogEnabled           bool
 	QueueTcpSenderThreadCount int32
 
-	TimeSyncIntervalMs int64
+	TimeSyncIntervalMs     int64
+	TcpKeepaliveIntervalMs int64
 
 	DebugTcpSendEnabled             bool
 	DebugTcpSendPacks               []string
@@ -102,7 +103,8 @@ var (
 		QueueLogEnabled:           false,
 		QueueTcpSenderThreadCount: 3,
 
-		TimeSyncIntervalMs: 5000,
+		TimeSyncIntervalMs:     5000,
+		TcpKeepaliveIntervalMs: 60000,
 
 		DebugTcpSendEnabled:         false,
 		DebugTcpFailoverEnabled:     false,

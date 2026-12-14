@@ -1,6 +1,7 @@
 package secure
 
 import (
+	"context"
 	"fmt"
 	//"log"
 	//"runtime/debug"
@@ -77,6 +78,10 @@ func bToMb(b uint64) uint64 {
 	return b / 1024 / 1024
 }
 func runSend() {
+	runSendContext(context.Background())
+}
+
+func runSendContext(ctx context.Context) {
 	cypher_level := conf.CypherLevel
 	queue1Size := conf.NetSendQueue1Size
 	queue2Size := conf.NetSendQueue2Size
@@ -87,7 +92,7 @@ func runSend() {
 	// TODO 현재는 사용 안함.
 	//var cnt int64 = 0
 
-	for {
+	for ctx.Err() == nil {
 		// DEBUG goroutine 로그 출력
 		//conf.Log.Println("Sender.runSend")
 
@@ -124,9 +129,18 @@ func runSend() {
 				if TcpQueue.Size2() == TcpQueue.GetCapacity2() {
 					conf.Log.Println("WA10901-05", "Tcp Queue2 Full", TcpQueue.Size2())
 				}
-				v := TcpQueue.Get()
+				// GetTimeout polls rather than waking on Put; keep the wait short
+				// so a long keepalive interval does not delay queued telemetry.
+				v := TcpQueue.GetTimeout(100)
 				if v == nil {
-					conf.Log.Println("WA10901-06", "TcpQueue.Get is nil")
+					now := dateutil.SystemNow()
+					lastSent := session.lastFlushedTime.Load()
+					if conf.TcpKeepaliveIntervalMs > 0 && session.IsOpen() &&
+						now-lastSent >= conf.TcpKeepaliveIntervalMs {
+						if session.Send(NET_TIME_SYNC, io.ToBytesLong(now), true) {
+							last_time_sync = now
+						}
+					}
 					return
 				}
 				p = v.(TcpSend)
@@ -136,6 +150,9 @@ func runSend() {
 
 			//conf.Log.Println("isOpen")
 			for session.IsOpen() == false {
+				if ctx.Err() != nil {
+					return
+				}
 				session = GetTcpSession()
 				//fmt.Println("Sender.runSend waiting for session to open")
 				time.Sleep(100 * time.Millisecond)

@@ -843,3 +843,10 @@ features:
 
 이 설정은 kube-system 네임스페이스에서 component=apiserver 및 provider=kubernetes 레이블을 가진 서비스를 찾아 해당 서비스의 엔드포인트에서 메트릭을 수집합니다.<br>
 metricRelabelConfigs를 사용하여 apiserver_request_total 메트릭만 수집하고, verb 레이블을 http_verb 레이블로 변환하며, 모든 메트릭에 metric_src="whatap-open-agent" 정적 레이블을 추가하도록 지정할 수 있습니다.
+
+## 수집서버 연결 유지 (whatap.conf)
+
+- `tcp_keepalive_interval_ms`: 전송 큐가 비었을 때 마지막 flush 또는 연결 이후 이 시간 이상 지나면 열린 연결에 `NET_TIME_SYNC`를 보냅니다. 기본값은 **60000ms(60초)**, `0` 또는 음수는 비활성화입니다.
+- 기본 간격은 에이전트의 `tcp_so_timeout` 기본값(120000ms)과 proxy의 기본 무수신 종료 시간(180000ms)보다 짧습니다. 서버의 time sync 응답은 에이전트의 read deadline도 갱신합니다. 별도로 timeout을 줄인 환경에서는 keepalive 간격도 더 짧게 설정해야 합니다.
+- 이 설정은 수집 주기를 바꾸지 않습니다. 데이터가 있을 때의 기존 `time_sync_interval_ms` 동작은 유지됩니다. keepalive를 꺼도 데이터 전송 시 time sync는 계속 보냅니다.
+- EOF와 read timeout의 `WA183`은 기본 로그 수준에서 스택 없이 한 줄로 남습니다. 다른 panic은 진단을 위해 스택을 유지하며, 연결 종료 및 재연결 정책은 바꾸지 않습니다.
