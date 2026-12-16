@@ -80,7 +80,11 @@ func GetSecuritySession() *SecuritySession {
 	return secSession
 }
 func UpdateNetCypherKey(data []byte) {
-	if conf.CypherLevel > 0 {
+	updateNetCypherKey(data, conf.CypherLevel)
+}
+
+func updateNetCypherKey(data []byte, level int32) {
+	if level > 0 {
 		data = GetSecurityMaster().Cypher.Decrypt(data)
 	}
 	in := io.NewDataInputX(data)

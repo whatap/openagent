@@ -125,11 +125,17 @@ func (this *TcpSession) open() (ret bool) {
 	conf.Log.Infoln(">>>>", "oname=", secure.ONAME, ",oid=", secure.OID)
 	client.SetDeadline(time.Now().Add(time.Duration(conf.TcpSoTimeout) * time.Millisecond))
 	conf.Log.Infoln(">>>>", "Write KeyReset")
-	client.Write(this.keyReset())
+	// A reload during the round trip must not change the negotiated mode.
+	request, level := this.keyReset()
+	if len(request) == 0 {
+		client.Close()
+		return false
+	}
+	client.Write(request)
 	this.in = io.NewDataInputNet(client)
 	data := this.readKeyReset(this.in)
 	conf.Log.Infoln(">>>>", "KeyReset")
-	UpdateNetCypherKey(data)
+	updateNetCypherKey(data, level)
 	conf.Log.Infoln(">>>>", "UpdateNetCypherKey")
 	this.wr = bufio.NewWriterSize(client, int(conf.NetWriteBufferSize))
 
@@ -152,6 +158,7 @@ func (this *TcpSession) open() (ret bool) {
 	}
 	this.RetryQueue.Clear()
 
+	this.publishShutdownTarget(client, level)
 	this.client = client
 
 	return true
@@ -184,7 +191,7 @@ func (this *TcpSession) readKeyReset(in *io.DataInputX) []byte {
 		return data
 	}
 }
-func (this *TcpSession) keyReset() []byte {
+func (this *TcpSession) keyReset() ([]byte, int32) {
 	defer func() {
 		err := recover()
 		if err != nil {
@@ -197,23 +204,24 @@ func (this *TcpSession) keyReset() []byte {
 
 	conf.Log.Println(">>>>", "keyReset hello", "oname=", secu.ONAME, ",ip=", secu.IP)
 	msg := dout.WriteText("hello").WriteText(secu.ONAME).WriteInt(secu.IP).ToByteArray()
-	if conf.CypherLevel > 0 {
+	level := conf.CypherLevel
+	if level > 0 {
 		msg = secu.Cypher.Encrypt(msg)
 	}
 	dout = io.NewDataOutputX()
 	dout.WriteByte(NETSRC_AGENT_JAVA_EMBED)
 
 	var trkey int32 = 0
-	if conf.CypherLevel == 128 {
+	if level == 128 {
 		dout.WriteByte(byte(NET_KEY_RESET))
 	} else {
 		dout.WriteByte(byte(NET_KEY_EXTENSION))
 
-		if conf.CypherLevel == 0 {
+		if level == 0 {
 			trkey = 0
 		} else {
 			b0 := byte(1)
-			b1 := byte(conf.CypherLevel / 8)
+			b1 := byte(level / 8)
 			trkey = io.ToInt([]byte{byte(b0), byte(b1), byte(0), byte(0)}, 0)
 		}
 	}
@@ -222,9 +230,20 @@ func (this *TcpSession) keyReset() []byte {
 	dout.WriteInt(trkey)
 	dout.WriteIntBytes(msg)
 
-	conf.Log.Infoln(">>>>", "keyReset license=", conf.AccessKey, ", CypherLevel=", conf.CypherLevel, ",pcode=", secu.PCODE, ", oid=", secu.OID, ", trkey=", trkey, ", msg=", msg)
+	conf.Log.Infoln(">>>>", "keyReset license=", conf.AccessKey, ", CypherLevel=", level, ",pcode=", secu.PCODE, ", oid=", secu.OID, ", trkey=", trkey, ", msg=", msg)
 
-	return dout.ToByteArray()
+	return dout.ToByteArray(), level
+}
+
+func agentFrame(code byte, pcode int64, oid, transferKey int32, payload []byte) []byte {
+	out := io.NewDataOutputX()
+	out.WriteByte(NETSRC_AGENT_JAVA_EMBED)
+	out.WriteByte(code)
+	out.WriteLong(pcode)
+	out.WriteInt(oid)
+	out.WriteInt(transferKey)
+	out.WriteIntBytes(payload)
+	return out.ToByteArray()
 }
 
 func (this *TcpSession) Send(code byte, b []byte, flush bool) (ret bool) {
@@ -238,14 +257,7 @@ func (this *TcpSession) Send(code byte, b []byte, flush bool) (ret bool) {
 
 	secu := GetSecurityMaster()
 	secuSession := GetSecuritySession()
-	out := io.NewDataOutputX()
-	out.WriteByte(NETSRC_AGENT_JAVA_EMBED)
-	out.WriteByte(code)
-	out.WriteLong(secu.PCODE)
-	out.WriteInt(secu.OID)
-	out.WriteInt(secuSession.TRANSFER_KEY)
-	out.WriteIntBytes(b)
-	sendbuf := out.ToByteArray()
+	sendbuf := agentFrame(code, secu.PCODE, secu.OID, secuSession.TRANSFER_KEY, b)
 
 	if this.client == nil {
 		conf.Log.Println("WA176-01", " this.client is nil ")
@@ -391,6 +403,7 @@ func (this *TcpSession) Flush() (n int, err error) {
 	return n, nil
 }
 func (this *TcpSession) Close() {
+	activeShutdown.Store(nil)
 	conf.Log.Infoln("WA181", " Close TCP connection")
 	if this.client != nil {
 		defer func() {

@@ -26,6 +26,7 @@ type TcpSend struct {
 
 var lock = sync.Mutex{}
 var senderStart bool = false
+var senderStopped bool // guarded by lock; the shutdown marker must be the last frame
 
 // var senderLock = sync.Mutex{}
 var TcpQueue *queue.RequestDoubleQueue
@@ -97,9 +98,14 @@ func runSendContext(ctx context.Context) {
 		//conf.Log.Println("Sender.runSend")
 
 		//conf.Log.Println("[whatap_debug] send packet loop start")
+		// Check under the same lock as queue polling and keepalives, including
+		// workers that were waiting for the lock during the final flush.
+		lock.Lock()
+		if senderStopped {
+			lock.Unlock()
+			return
+		}
 		func() {
-			// 20191107 sender를 여러개 돌리기 위해 senderLock 추가. 기존 lock 은 receiver, sender 모두 사용 중.
-			lock.Lock()
 			session := GetTcpSession()
 			defer func() {
 				//fmt.Println("Sender.runSend defer")
@@ -110,6 +116,15 @@ func runSendContext(ctx context.Context) {
 					session.Close()
 				}
 			}()
+
+			// Serialize the final flush with normal traffic, ahead of any backlog.
+			select {
+			case send := <-shutdownRequests:
+				senderStopped = true
+				send()
+				return
+			default:
+			}
 
 			var p TcpSend
 

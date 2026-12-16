@@ -844,6 +844,12 @@ features:
 이 설정은 kube-system 네임스페이스에서 component=apiserver 및 provider=kubernetes 레이블을 가진 서비스를 찾아 해당 서비스의 엔드포인트에서 메트릭을 수집합니다.<br>
 metricRelabelConfigs를 사용하여 apiserver_request_total 메트릭만 수집하고, verb 레이블을 http_verb 레이블로 변환하며, 모든 메트릭에 metric_src="whatap-open-agent" 정적 레이블을 추가하도록 지정할 수 있습니다.
 
+## 계획된 종료 알림 처리 (whatap.conf)
+
+`silent_shutdown_enabled`의 기본값은 `false`입니다. 계획된 중지 때 비활성(Inactive) 알림을 억제하려는 에이전트에만 `whatap.conf`에 `silent_shutdown_enabled=true`를 설정합니다. Kubernetes에서는 파드 교체 때도 `SIGTERM`을 받을 수 있으므로 기본값을 유지하는 것을 권장합니다.
+
+설정을 켜면 `SIGTERM` 또는 `SIGINT`를 받을 때 기존 수집서버 연결로 `SILENT_SHUTDOWN` 이벤트를 한 번 전송합니다. 전송 대기는 최대 1.5초이며 연결이 없으면 즉시 종료합니다. 서버 수신과 알림 억제는 보장하지 않습니다. 비정상 종료나 `SIGKILL`에는 이벤트를 보내지 않습니다.
+
 ## 수집서버 연결 유지 (whatap.conf)
 
 - `tcp_keepalive_interval_ms`: 전송 큐가 비었을 때 마지막 flush 또는 연결 이후 이 시간 이상 지나면 열린 연결에 `NET_TIME_SYNC`를 보냅니다. 기본값은 **60000ms(60초)**, `0` 또는 음수는 비활성화입니다.

@@ -45,6 +45,7 @@ func TestMain(m *testing.M) {
 }
 
 func runMainAsAgent(args string) {
+	sendSilentShutdown = func() { fmt.Println("TEST_SHUTDOWN_REQUEST") }
 	blockBoot := os.Getenv(helperBootEnv) == bootBlocks
 	bootAgent = func(string, string, string, *logfile.FileLogger) {
 		fmt.Println(stubBootMarker)
@@ -91,6 +92,31 @@ func TestSIGTERMStopsBootedAgentWithoutRestart(t *testing.T) {
 	}
 }
 
+func TestSilentShutdownSignals(t *testing.T) {
+	for _, tc := range []struct {
+		name, setting string
+		signal        syscall.Signal
+		want          int
+	}{
+		{"default", "", syscall.SIGTERM, 0},
+		{"disabled", "silent_shutdown_enabled=false", syscall.SIGINT, 0},
+		{"term", "silent_shutdown_enabled=true", syscall.SIGTERM, 1},
+		{"interrupt", "silent_shutdown_enabled=true", syscall.SIGINT, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := startAgentWithConfig(t, "standalone", bootReturns, tc.setting)
+			agent.waitForOutput(t, stubBootMarker)
+			if err := agent.cmd.Process.Signal(tc.signal); err != nil {
+				t.Fatal(err)
+			}
+			agent.requireCleanExit(t)
+			if got := strings.Count(agent.output(), "TEST_SHUTDOWN_REQUEST"); got != tc.want {
+				t.Fatalf("shutdown requests = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 type agentProcess struct {
 	cmd     *exec.Cmd
 	out     *lockedBuffer
@@ -100,7 +126,12 @@ type agentProcess struct {
 
 func startAgent(t *testing.T, mode, boot string) *agentProcess {
 	t.Helper()
-	home := newAgentHome(t)
+	return startAgentWithConfig(t, mode, boot, "")
+}
+
+func startAgentWithConfig(t *testing.T, mode, boot, setting string) *agentProcess {
+	t.Helper()
+	home := newAgentHome(t, setting)
 	cmd := exec.Command(os.Args[0])
 	cmd.Dir = home
 	cmd.Env = []string{
@@ -136,14 +167,14 @@ func startAgent(t *testing.T, mode, boot string) *agentProcess {
 
 // newAgentHome writes a minimal whatap.conf that points at a closed local
 // port, so nothing can reach a real collector even if the boot stub changes.
-func newAgentHome(t *testing.T) string {
+func newAgentHome(t *testing.T, setting string) string {
 	t.Helper()
 	home := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(home, "logs"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	conf := fmt.Sprintf("license=main-shutdown-test\nwhatap.server.host=127.0.0.1\nwhatap.server.port=%d\n", closedLocalPort(t))
-	writeFile(t, filepath.Join(home, "whatap.conf"), conf)
+	writeFile(t, filepath.Join(home, "whatap.conf"), conf+setting+"\n")
 	writeFile(t, filepath.Join(home, "scrape_config.yaml"), "features:\n  openAgent:\n    enabled: true\n    targets: []\n")
 	return home
 }
