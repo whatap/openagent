@@ -9,6 +9,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/whatap/gointernal/net/secure"
 	"github.com/whatap/golib/logger/logfile"
 	"github.com/whatap/golib/util/dateutil"
 	"log"
@@ -36,6 +37,7 @@ var (
 // bootAgent starts the collector session, scrapers and senders. It is a
 // variable so the process-level shutdown tests can replace the network boot.
 var bootAgent = open.BootOpenAgent
+var sendSilentShutdown = secure.SendSilentShutdown
 
 // startPprofServer starts the pprof HTTP server for performance profiling
 func startPprofServer(logger *logfile.FileLogger) {
@@ -119,6 +121,9 @@ func run(home string, logger *logfile.FileLogger) {
 	go bootAgent(version, commitHash, buildTime, logger)
 
 	sig := <-stopper
+	if config.GetBoolWithDefault("silent_shutdown_enabled", false) {
+		sendSilentShutdown()
+	}
 	// Println is not level-gated; FileLogger drops Infoln at its default WARN level.
 	logger.Println("run", "Received termination signal, shutting down:", sig)
 }
