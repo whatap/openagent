@@ -5,28 +5,18 @@ import (
 	"errors"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/aws/ratelimit"
-	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/credentials/stscreds"
 	"github.com/aws/aws-sdk-go-v2/service/rds"
-	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/smithy-go"
+
+	"open-agent/pkg/awsauth"
 )
 
 // SessionName is the RoleSessionName used when roleArn is set. It shows in
 // the customer's CloudTrail as the caller of rds:DescribeEvents.
 const SessionName = "whatap-openagent-rds-events"
-
-const (
-	// SDK-level retries handle throttling with exponential backoff and
-	// jitter before an error reaches the collector.
-	sdkMaxAttempts = 5
-	sdkMaxBackoff  = 20 * time.Second
-)
 
 // EventsAPI is the part of the RDS client the collector uses. Tests replace it.
 type EventsAPI interface {
@@ -90,53 +80,22 @@ func (f *awsClientFactory) Client(ctx context.Context, cfg Config, region string
 	return client, nil
 }
 
+// loadBaseConfig loads the default chain and, with roleArn, the assumed role
+// (pkg/awsauth, shared with the AWS Health collector). The STS client signs
+// AssumeRole with the default chain; the RDS clients then use the assumed role.
 func (f *awsClientFactory) loadBaseConfig(ctx context.Context, cfg Config, stsRegion string) (aws.Config, error) {
-	opts := []func(*awsconfig.LoadOptions) error{
-		awsconfig.WithRetryer(newRetryer),
-	}
-	if stsRegion != "" {
-		opts = append(opts, awsconfig.WithRegion(stsRegion))
-	}
-	opts = append(opts, f.loadOptions...)
-	base, err := awsconfig.LoadDefaultConfig(ctx, opts...)
-	if err != nil {
-		return aws.Config{}, err
-	}
-	if cfg.RoleARN != "" {
-		// The STS client signs AssumeRole with the default chain; the RDS
-		// clients then use the assumed role.
-		stsClient := sts.NewFromConfig(base)
-		provider := stscreds.NewAssumeRoleProvider(stsClient, cfg.RoleARN, func(o *stscreds.AssumeRoleOptions) {
-			o.RoleSessionName = SessionName
-			if cfg.ExternalID != "" {
-				o.ExternalID = aws.String(cfg.ExternalID)
-			}
-		})
-		base.Credentials = aws.NewCredentialsCache(provider)
-	}
-	return base, nil
+	return awsauth.LoadConfig(ctx, awsauth.Settings{
+		RoleARN:     cfg.RoleARN,
+		ExternalID:  cfg.ExternalID,
+		SessionName: SessionName,
+		Region:      stsRegion,
+	}, f.loadOptions...)
 }
 
 func (f *awsClientFactory) InvalidateCredentials(Config) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.base == nil {
-		return
-	}
-	if cache, ok := f.base.Credentials.(*aws.CredentialsCache); ok {
-		cache.Invalidate()
-	}
-}
-
-// newRetryer retries throttling and transient errors with exponential backoff
-// and jitter. The client-side retry quota is off: a poller this small should
-// not fail fast because earlier retries spent the token bucket.
-func newRetryer() aws.Retryer {
-	return retry.NewStandard(func(o *retry.StandardOptions) {
-		o.MaxAttempts = sdkMaxAttempts
-		o.MaxBackoff = sdkMaxBackoff
-		o.RateLimiter = ratelimit.None
-	})
+	awsauth.InvalidateCredentials(f.base)
 }
 
 // errorClass groups AWS errors by what the collector does about them.

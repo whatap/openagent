@@ -484,6 +484,141 @@ features:
 
 `timeUTC`는 읽기 편하라고 붙인 값이며 팩에는 없습니다.
 
+## AWS Health 이벤트 수집 (에이전시 `aws_healthapi` 호환)
+
+**OpenAgent 1.8.16 이후 릴리스**에서 쓸 수 있습니다. 기본값은 **꺼짐**입니다.
+
+AWS Health API `DescribeEvents`를 주기적으로 조회해, AWS Health 이벤트(서비스 장애, 예정된 유지보수·인스턴스 리타이어, 계정 알림 등)의 갱신 하나를 태그카운트 팩(TagCountPack) 하나로 이 OpenAgent의 프로젝트에 보냅니다. 팩 형식은 클라우드 모니터링 에이전시(`aws.health` 서비스)가 보내던 것과 같으므로, 에이전시 데이터로 만든 알림 규칙을 고치지 않고 씁니다.
+
+| 항목 | 값 |
+|---|---|
+| category | `aws_healthapi` |
+| time | 이벤트 마지막 갱신 시각(`lastUpdatedTime`, ms). 없으면 보낸 시각 |
+| tags (이 순서) | `arn`, `service`, `region`, `availabilityZone`, `eventScopeCode`(예: `PUBLIC`, `ACCOUNT_SPECIFIC`), `eventTypeCategory`(예: `issue`, `scheduledChange`, `accountNotification`), `eventTypeCode`, `statusCode`(`open`, `closed`, `upcoming`), `agency` |
+| fields | `start`, `end`, `lastUpdatedTime` (ms, 정수 long). 시각이 없는 필드는 넣지 않습니다. |
+
+값이 없는 태그는 빈 문자열로 보냅니다. 같은 이벤트가 갱신되면(`lastUpdatedTime`이 바뀌면) 에이전시처럼 한 건을 더 보냅니다. 한 주기에 모은 이벤트는 시각순으로 정렬한 뒤 보냅니다.
+
+### 설정
+
+`scrape_config.yaml`의 `features.openAgent` 아래에 `awsHealthEvents` 섹션을 둡니다. RDS 이벤트와 마찬가지로 자체 `enabled`로 켜고 끄며, 주기마다 다시 읽으므로 켜기·끄기·변경에 재시작이 필요 없습니다.
+
+```yaml
+features:
+  openAgent:
+    enabled: true
+    targets: []
+    awsHealthEvents:
+      enabled: true                  # 기본 false
+      # 다른 계정의 역할을 맡을 때만 (없으면 서버의 기본 자격 증명으로 조회)
+      roleArn: "arn:aws:iam::<조회 대상 계정>:role/WhatapHealthEventsReadOnly"
+      externalId: "<외부 ID>"         # 선택, roleArn과 함께
+      # region: us-east-1            # 비우면 global.health.amazonaws.com이 가리키는 활성 리전
+      interval: 60s
+      delay: 3m
+      agencyName: openagent          # 에이전시와 같은 태그를 원하면 aws.health
+      overlap: 5m
+      initialLookback: 10m
+      maxCatchUp: 24h
+      stateFile: health_events_state.json
+```
+
+| 키 | 기본값 | 설명 |
+|---|---|---|
+| `enabled` | `false` | `true`일 때만 AWS와 DNS를 호출합니다. |
+| `roleArn` | 없음 | 있으면 기본 자격 증명으로 이 역할을 맡아(`sts:AssumeRole`) 조회합니다. 세션 이름은 `whatap-openagent-health-events`입니다. |
+| `externalId` | 없음 | AssumeRole에 넣는 외부 ID. `roleArn`이 있어야 합니다. |
+| `region` | 없음(자동) | AWS Health 엔드포인트 리전. 비우면 에이전시처럼 주기마다 `global.health.amazonaws.com`의 CNAME(예: `health.us-east-1.amazonaws.com`)에서 활성 리전을 읽고, 읽지 못하면 `us-east-1`을 씁니다. 리전이 바뀌면 클라이언트를 새로 만듭니다. |
+| `interval` | `60s` | 조회 주기. 10초 이상. RDS 이벤트와 같은 값입니다. 에이전시는 30초마다 돌았지만 구간을 5분 단위로 옮겨 실제 조회는 5분에 한 번이었습니다. 1분 주기면 갱신이 대략 `delay` + 1분 안에 와탭에 도착하고, 바뀐 것이 없으면 호출은 1번(1페이지)입니다. |
+| `delay` | `3m` | 구간 끝을 지금보다 이만큼 늦춥니다. 에이전시와 같은 값으로, 갱신 직후에는 API에 아직 보이지 않을 수 있기 때문입니다. 0~1h. |
+| `agencyName` | `openagent` | `agency` 태그 값(RDS 이벤트와 같은 기본값). 에이전시는 서비스 id `aws.health`를 넣었습니다. 기존 알림 규칙이나 화면이 `agency` 값으로 거른다면 `aws.health`를 넣으세요. |
+| `overlap` | `5m` | 직전 구간 끝에서 이만큼 겹쳐 다시 읽고, 이미 보낸 것은 거릅니다. `delay`보다도 늦게 보이는 갱신 대비입니다. 0~1h. |
+| `initialLookback` | `10m` | 상태 파일이 없을 때(처음 켤 때) 거슬러 보는 범위. 에이전시는 6시간을 읽었지만, 에이전시가 이미 보낸 이벤트나 오래된 갱신이 새 알림으로 울리지 않도록 짧게 둡니다. 최대 2159h. |
+| `maxCatchUp` | `24h` | 재시작 뒤 따라잡는 구간의 상한. `interval` 이상, 최대 2159h(AWS Health는 이벤트를 90일 보관합니다). |
+| `stateFile` | `$WHATAP_OPEN_HOME/health_events_state.json` | 마지막 구간 끝과 중복 제거 키를 저장하는 파일. 상대 경로는 `$WHATAP_OPEN_HOME` 기준입니다. |
+
+설정 값이 잘못되면(리전 이름 오류, 모르는 키 등) 수집만 멈추고 `HEALTH_EVENTS` 로그에 이유를 한 번 남깁니다. 에이전트의 다른 기능은 그대로 동작합니다.
+
+**지원 범위**: 호스트에 직접 설치해 `scrape_config.yaml` 파일을 읽는 **파일 모드**만 지원합니다. Kubernetes 설치(Operator, Helm)는 ConfigMap의 `scrape_config.yaml`을 `enabled`, `targets` 등 정해진 키로만 만들기 때문에 `awsHealthEvents` 섹션이 전달되지 않습니다. ConfigMap을 직접 관리하면 OpenAgent가 섹션을 읽기는 하지만 검증하지 않았고, Pod가 다시 뜨면 상태 파일이 사라지므로 `stateFile`을 영구 볼륨에 두어야 합니다.
+
+### 지원 플랜, 자격 증명과 IAM 권한
+
+**AWS Health API는 Business 이상 AWS Support 플랜에 가입한 계정에서만 응답합니다.** 플랜이 없는 계정은 `SubscriptionRequiredException`을 돌려주며, 이때 OpenAgent는 `needs a Business or higher AWS Support plan` 오류 로그를 한 시간에 한 번 남깁니다(아래 '동작' 참고).
+
+자격 증명은 RDS 이벤트 수집과 같은 코드(AWS SDK 기본 체인과 선택적 `roleArn`/`externalId`)를 씁니다. 서버에서 DNS로 `global.health.amazonaws.com`을 조회할 수 있어야 하고, `health.us-east-1.amazonaws.com`, `health.us-east-2.amazonaws.com`(활성 리전이 바뀔 때), `roleArn`을 쓰면 `sts.<엔드포인트 리전>.amazonaws.com`으로 HTTPS(443) 연결이 가능해야 합니다.
+
+이벤트를 조회하는 쪽(역할을 쓰면 그 역할, 아니면 서버의 자격)에 필요한 권한:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    { "Effect": "Allow", "Action": "health:DescribeEvents", "Resource": "*" }
+  ]
+}
+```
+
+`roleArn`을 쓰면 서버 자격의 `sts:AssumeRole`과 대상 역할의 신뢰 관계(`externalId`를 쓰면 `sts:ExternalId` 조건)가 더 필요합니다. 정책 모양은 위 RDS 이벤트 절의 예시와 같습니다.
+
+### 동작
+
+- **조회**: 주기마다 `DescribeEvents(filter.lastUpdatedTimes = [구간 시작, 구간 끝], maxResults=100)`를 호출하고 `nextToken`이 없을 때까지 다음 페이지를 읽습니다. 에이전시처럼 서비스·리전·상태 필터는 없습니다. 한 주기에 100페이지(1만 건)를 넘거나 같은 `nextToken`이 다시 오면 그 주기를 실패로 보고 구간을 유지합니다(무한 반복 방지).
+- **구간**: 끝 = 지금 - `delay`, 시작 = 마지막 끝 - `overlap`. 겹친 구간에서 다시 나온 이벤트는 (`arn`, `lastUpdatedTime`, `statusCode`, 시작·끝 시각)으로 만든 키로 걸러 한 번만 보냅니다. 갱신된 이벤트는 키가 달라 다시 보냅니다. 키는 다음 구간에 다시 나올 수 있는 동안만 보관하고 최대 1만 개입니다.
+- **첫 실행**: 상태가 없으면 `initialLookback`(기본 10분)만 거슬러 봅니다.
+- **재시작**: 마지막 구간 끝과 중복 제거 키를 `roleArn`별로 `stateFile`에 저장하므로 멈춘 시점부터 빈틈과 중복 없이 이어갑니다. 저장은 임시 파일에 쓴 뒤 이름을 바꾸는 방식이고, 파일을 읽을 수 없으면 `.corrupt-<시각>`으로 옮긴 뒤 `initialLookback`부터 다시 시작합니다. 엔드포인트 리전이 바뀌어도 같은 위치에서 이어갑니다.
+- **따라잡기 상한**: 마지막 구간 끝이 `maxCatchUp`(기본 24시간)보다 오래됐으면 최근 24시간만 조회하고, 건너뛴 구간을 로그에 남깁니다.
+- **오류**: 권한 거부, 자격 오류·만료, 네트워크 오류가 나면 구간을 앞으로 옮기지 않고 다음 주기에 같은 구간부터 다시 조회합니다. 자격 오류면 캐시된 자격을 버리고 새로 받습니다. 같은 종류의 오류 로그는 10분에 한 번만 남깁니다. 스로틀링은 SDK가 지수 백오프로 최대 5번 시도하고, 그래도 실패하면 주기의 2·4·8·16배(최대 15분) 동안 쉽니다.
+- **지원 플랜 없음(`SubscriptionRequiredException`)**: 실패한 조회가 아니라 계정 상태로 봅니다. 에이전시처럼 구간을 앞으로 옮기므로, 나중에 플랜에 가입해도 그 사이의 갱신을 한꺼번에 새 레코드로 보내지 않습니다. 15분마다 다시 확인하고 로그는 한 시간에 한 번만 남기며, 응답이 오기 시작하면 `works again`을 남기고 그때부터 수집합니다.
+- **전송**: 이 OpenAgent의 수집 서버 연결(프로젝트, 오브젝트)로 보냅니다. 수집 서버 연결 전이거나 전송 큐가 30초 넘게 차 있으면 구간을 유지하고 다음 주기에 다시 보냅니다. 이미 큐에 넣은 이벤트는 다시 보내지 않습니다.
+- **에이전트 보호**: 조회 중 패닉이 나도 복구하고 다음 주기에 다시 시도합니다.
+
+### 에이전시와 다른 점
+
+| 항목 | 에이전시 | OpenAgent |
+|---|---|---|
+| 주기와 구간 | 30초마다 확인, 구간은 5분 단위(끝 = 지금 - 3분을 5분으로 내림) | 60초마다, 끝 = 지금 - 3분(`delay`), 5분 겹침 |
+| 처음 조회 범위 | 6시간 | 10분(`initialLookback`) |
+| 재시작 뒤 | 마지막 구간 끝 다음부터 | `stateFile`로 이어가되 최대 24시간(`maxCatchUp`) |
+| 구간 겹침 | 없음 | 5분 겹쳐 읽고 중복 제거 |
+| 중간 페이지 실패 | 받은 페이지까지 보내고 구간을 옮김 | 보내지 않고 구간 유지, 다음 주기에 다시 조회 |
+| 지원 플랜 없음 | 예외를 삼키고(디버그용 로그만) 구간을 옮김 | 구간을 옮기고 한 시간에 한 번 오류 로그, 15분마다 재확인 |
+| 엔드포인트 리전 | 주기마다 CNAME에서 읽음 | `region` 설정 → CNAME → `us-east-1` |
+| `agency` 태그 | `aws.health` | `agencyName`(기본 `openagent`) |
+| 보내는 곳 | 에이전시 오브젝트 | 이 OpenAgent의 프로젝트와 오브젝트 |
+
+### 확인용 한 번 실행 (`health-events-dryrun`)
+
+실제 자격으로 조회와 변환을 확인할 때 씁니다. 같은 `awsHealthEvents` 섹션을 읽어(`enabled`는 무시) 한 주기를 실행하고, 보낼 팩을 **보내지 않고** JSON 배열로 표준 출력에 씁니다. 12자리 계정 번호는 표준 출력과 표준 에러 모두 `<account>`로 가립니다. 상태 파일을 읽거나 쓰지 않고 와탭 수집 서버에 연결하지 않습니다. 진행 상황과 오류는 표준 에러로 나옵니다.
+
+```bash
+# 서버의 기본 자격 증명으로 최근 24시간
+./openagent health-events-dryrun -lookback 24h > health-events.json
+
+# 설정 파일의 역할로 조회
+./openagent health-events-dryrun -config /opt/whatap/scrape_config.yaml -lookback 6h
+```
+
+| 플래그 | 설명 |
+|---|---|
+| `-config` | 읽을 `scrape_config.yaml` (기본 `$WHATAP_OPEN_HOME/scrape_config.yaml`, 없으면 건너뜀) |
+| `-region` | 엔드포인트 리전. 설정보다 우선(없으면 CNAME, 실패하면 `us-east-1`) |
+| `-role-arn`, `-external-id` | 맡을 역할과 외부 ID. 설정보다 우선 |
+| `-no-role` | 설정의 `roleArn`을 무시하고 기본 자격으로 조회 |
+| `-lookback` | 조회 범위(기본: 설정의 `initialLookback`, 10분). 구간은 [지금 - `delay` - lookback, 지금 - `delay`] |
+| `-agency-name` | `agency` 태그 값 |
+
+종료 코드는 성공 0, 조회 실패(지원 플랜 없음 포함) 1, 플래그·설정 오류 2입니다. 출력 예(값은 예시):
+
+```json
+[
+  {"category": "aws_healthapi", "time": 1795575481123, "timeUTC": "2026-11-25T02:58:01.123Z",
+   "tags": {"arn": "arn:aws:health:ap-northeast-2::event/EC2/AWS_EC2_OPERATIONAL_ISSUE/AWS_EC2_OPERATIONAL_ISSUE_EXAMPLE", "service": "EC2", "region": "ap-northeast-2", "availabilityZone": "", "eventScopeCode": "PUBLIC", "eventTypeCategory": "issue", "eventTypeCode": "AWS_EC2_OPERATIONAL_ISSUE", "statusCode": "closed", "agency": "openagent"},
+   "fields": {"start": 1795564800000, "end": 1795575000000, "lastUpdatedTime": 1795575481123}}
+]
+```
+
+`timeUTC`는 읽기 편하라고 붙인 값이며 팩에는 없습니다. `fields`의 값은 팩과 같은 정수(long)입니다.
+
 ## TLS 설정
 
 OpenAgent는 HTTPS 엔드포인트에 연결할 때 TLS(Transport Layer Security)를 지원합니다. 다음은 TLS 관련 설정 옵션입니다:
