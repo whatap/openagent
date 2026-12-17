@@ -16,6 +16,7 @@ import (
 	_ "net/http/pprof"
 	"open-agent/open"
 	"open-agent/pkg/config"
+	"open-agent/pkg/healthevent"
 	"open-agent/pkg/rdsevent"
 	"os"
 	"os/signal"
@@ -159,6 +160,9 @@ func main() {
 		case rdsevent.DryRunCommand:
 			// One RDS DescribeEvents round printed as JSON; nothing is sent.
 			os.Exit(rdsevent.DryRunMain(os.Args[2:], os.Stdout, os.Stderr))
+		case healthevent.DryRunCommand:
+			// One AWS Health DescribeEvents round printed as JSON; nothing is sent.
+			os.Exit(healthevent.DryRunMain(os.Args[2:], os.Stdout, os.Stderr))
 		}
 	}
 

@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"open-agent/pkg/awsauth"
 )
 
 // SectionName is the key of the settings under features.openAgent in
@@ -63,12 +65,7 @@ type Config struct {
 	StateFile       string
 }
 
-var (
-	regionPattern  = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-[0-9]+$`)
-	roleARNPattern = regexp.MustCompile(`^arn:aws(-[a-z]+)*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$`)
-	externalIDChar = regexp.MustCompile(`^[A-Za-z0-9+=,.@:/_-]+$`)
-	accountPattern = regexp.MustCompile(`\b[0-9]{12}\b`)
-)
+var regionPattern = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-[0-9]+$`)
 
 var knownKeys = map[string]bool{
 	"enabled":         true,
@@ -202,16 +199,8 @@ func (c Config) Validate() error {
 			return fmt.Errorf("regions: %q is not an AWS region name", region)
 		}
 	}
-	if c.RoleARN != "" && !roleARNPattern.MatchString(c.RoleARN) {
-		return fmt.Errorf("roleArn: expected arn:aws:iam::<account>:role/<name>")
-	}
-	if c.ExternalID != "" {
-		if c.RoleARN == "" {
-			return fmt.Errorf("externalId: needs roleArn (it is only sent with AssumeRole)")
-		}
-		if len(c.ExternalID) < 2 || len(c.ExternalID) > 1224 || !externalIDChar.MatchString(c.ExternalID) {
-			return fmt.Errorf("externalId: must be 2-1224 characters of letters, digits and +=,.@:/-_")
-		}
+	if err := awsauth.ValidateRole(c.RoleARN, c.ExternalID); err != nil {
+		return err
 	}
 	if c.Interval < minInterval {
 		return fmt.Errorf("interval: must be at least %s", minInterval)
@@ -251,7 +240,7 @@ func (c Config) summary() string {
 // maskAccounts hides 12-digit AWS account numbers, for example in a role ARN
 // or in an AccessDenied message, before they reach a log line.
 func maskAccounts(s string) string {
-	return accountPattern.ReplaceAllString(s, "<account>")
+	return awsauth.MaskAccounts(s)
 }
 
 func resolvePath(home, path string) string {
