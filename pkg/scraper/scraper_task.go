@@ -2,6 +2,7 @@ package scraper
 
 import (
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"open-agent/pkg/config"
 	"open-agent/pkg/k8s"
 	"open-agent/pkg/model"
+	"open-agent/pkg/webview"
 	"open-agent/tools/util/logutil"
 )
 
@@ -294,10 +296,11 @@ func (st *ScraperTask) Run() (*model.ScrapeRawData, error) {
 	// Execute the HTTP request
 	httpClient := client.GetInstance()
 	var responseBytes []byte
-	var contentType string
+	var responseHeader http.Header
 	var httpErr error
 
-	responseBytes, contentType, httpErr = httpClient.ExecuteGetWithAuthResponse(formattedURL, st.TLSConfig, st.BasicAuth, st.Authorization, timeout)
+	responseBytes, responseHeader, httpErr = httpClient.ExecuteGetWithAuthHeader(formattedURL, st.TLSConfig, st.BasicAuth, st.Authorization, timeout)
+	contentType := responseHeader.Get("Content-Type")
 
 	if httpErr != nil {
 		logutil.Infof("SCRAPER", "Failed to collect from target [%s]: %v", st.TargetName, httpErr)
@@ -305,6 +308,15 @@ func (st *ScraperTask) Run() (*model.ScrapeRawData, error) {
 			logutil.Debugf("SCRAPER", "Error scraping target %s for target %s: %v", targetURL, st.TargetName, httpErr)
 		}
 		return nil, fmt.Errorf("error scraping target %s for target %s: %v", targetURL, st.TargetName, httpErr)
+	}
+
+	// An exporter can name pages about itself, which are then readable on the
+	// agent log page of the web console.
+	if pages := responseHeader.Get(webview.PagesHeader); pages != "" {
+		webview.NotePages(st.TargetName, formattedURL, pages, func(pageURL string, timeout time.Duration) ([]byte, error) {
+			body, _, err := httpClient.ExecuteGetWithAuthResponse(pageURL, st.TLSConfig, st.BasicAuth, st.Authorization, timeout)
+			return body, err
+		})
 	}
 
 	// The response body may be binary (protobuf) or text exposition. It is kept

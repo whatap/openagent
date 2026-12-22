@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"open-agent/pkg/config"
+	"open-agent/pkg/webview"
 	"open-agent/tools/util/logutil"
 
 	"github.com/whatap/gointernal/net/secure"
@@ -250,6 +251,11 @@ func mergeWriteConfig(newValues map[string]string) {
 func processAgentLogList(p *pack.ParamPack) {
 	m := value.NewMapValue()
 
+	// Documents about the configuration in use, readable like a log file
+	for name, size := range webview.List() {
+		m.Put(name, value.NewDecimalValue(size))
+	}
+
 	// Use the appLogger's GetLogFiles which matches OPEN-AGENT-open-*.log pattern
 	if appLogger != nil {
 		logFiles := appLogger.GetLogFiles()
@@ -332,6 +338,13 @@ func processAgentLogRead(p *pack.ParamPack) {
 	// Security: prevent directory traversal
 	if strings.Contains(file, "..") || strings.Contains(file, "/") || strings.Contains(file, "\\") {
 		logutil.Println("WA811-05", "AGENT_LOG_READ invalid file path: ", file)
+		return
+	}
+
+	if page, ok := webview.Read(file, endpos, length); ok {
+		p.PutLong("before", page.Before)
+		p.PutLong("next", page.Next)
+		p.PutString("text", page.Text)
 		return
 	}
 

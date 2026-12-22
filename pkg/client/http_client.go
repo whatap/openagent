@@ -350,6 +350,13 @@ func (c *HTTPClient) ExecuteGetWithAuth(targetURL string, tlsConfig *TLSConfig, 
 // body together with the response Content-Type, allowing callers to perform
 // content negotiation (e.g. Prometheus protobuf vs. text exposition).
 func (c *HTTPClient) ExecuteGetWithAuthResponse(targetURL string, tlsConfig *TLSConfig, basicAuth *configPkg.BasicAuthConfig, authorization *configPkg.AuthorizationConfig, timeout time.Duration) ([]byte, string, error) {
+	body, header, err := c.ExecuteGetWithAuthHeader(targetURL, tlsConfig, basicAuth, authorization, timeout)
+	return body, header.Get("Content-Type"), err
+}
+
+// ExecuteGetWithAuthHeader scrapes the target and returns the raw response body
+// together with the response headers.
+func (c *HTTPClient) ExecuteGetWithAuthHeader(targetURL string, tlsConfig *TLSConfig, basicAuth *configPkg.BasicAuthConfig, authorization *configPkg.AuthorizationConfig, timeout time.Duration) ([]byte, http.Header, error) {
 	formattedURL := FormatURL(targetURL)
 	// Log the request
 	if configPkg.IsDebugEnabled() {
@@ -358,7 +365,7 @@ func (c *HTTPClient) ExecuteGetWithAuthResponse(targetURL string, tlsConfig *TLS
 
 	req, err := http.NewRequest("GET", formattedURL, nil)
 	if err != nil {
-		return nil, "", fmt.Errorf("error creating request: %v", err)
+		return nil, nil, fmt.Errorf("error creating request: %v", err)
 	}
 
 	// Authentication
@@ -455,7 +462,7 @@ func (c *HTTPClient) ExecuteGetWithAuthResponse(targetURL string, tlsConfig *TLS
 	if tlsConfig != nil {
 		// Validate TLS configuration
 		if err := tlsConfig.Validate(); err != nil {
-			return nil, "", fmt.Errorf("invalid TLS configuration: %v", err)
+			return nil, nil, fmt.Errorf("invalid TLS configuration: %v", err)
 		}
 
 		if configPkg.IsDebugEnabled() {
@@ -621,7 +628,7 @@ func (c *HTTPClient) ExecuteGetWithAuthResponse(targetURL string, tlsConfig *TLS
 		if configPkg.IsDebugEnabled() {
 			logutil.Debugf("HTTP_CLIENT", "HTTP request failed: %v", err)
 		}
-		return nil, "", fmt.Errorf("error executing request: %v", err)
+		return nil, nil, fmt.Errorf("error executing request: %v", err)
 	}
 	defer resp.Body.Close()
 
@@ -637,7 +644,7 @@ func (c *HTTPClient) ExecuteGetWithAuthResponse(targetURL string, tlsConfig *TLS
 		if configPkg.IsDebugEnabled() {
 			logutil.Debugf("HTTP_CLIENT", "Error reading response body: %v", err)
 		}
-		return nil, "", fmt.Errorf("error reading response body: %v", err)
+		return nil, nil, fmt.Errorf("error reading response body: %v", err)
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -645,7 +652,7 @@ func (c *HTTPClient) ExecuteGetWithAuthResponse(targetURL string, tlsConfig *TLS
 			logutil.Debugf("HTTP_CLIENT", "HTTP error: %d %s", resp.StatusCode, resp.Status)
 			logutil.Debugf("HTTP_CLIENT", "Response body: %s", string(body))
 		}
-		return nil, "", fmt.Errorf("HTTP error: %d %s", resp.StatusCode, resp.Status)
+		return nil, nil, fmt.Errorf("HTTP error: %d %s", resp.StatusCode, resp.Status)
 	}
 
 	// Log the response body length if debug is enabled
@@ -659,5 +666,5 @@ func (c *HTTPClient) ExecuteGetWithAuthResponse(targetURL string, tlsConfig *TLS
 		logutil.Debugf("HTTP_CLIENT", "Response body preview: %s", preview)
 	}
 
-	return body, resp.Header.Get("Content-Type"), nil
+	return body, resp.Header, nil
 }

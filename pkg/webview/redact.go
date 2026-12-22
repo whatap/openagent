@@ -1,0 +1,130 @@
+package webview
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+
+	"gopkg.in/yaml.v2"
+)
+
+const hidden = "(hidden)"
+
+// visibleKeys are the settings whose value may leave the server. Everything
+// else is shown as (hidden), so a setting added later stays hidden until it is
+// listed here. The names of files and environment variables that hold a
+// credential are visible, the credential itself is not.
+var visibleKeys = keySet(`
+	enabled targetName type interval scrapingInterval scrape_interval timeout
+	scheme port path address addresses endpoint namespace matchNames addNodeLabel
+	insecureSkipVerify serverName caFile certFile keyFile
+	usernameFile passwordFile credentialsFile credentialsEnv
+	source_labels separator target_label regex modulus replacement action
+	failureThreshold multiplier maxConcurrency minimumInterval
+	region regions agencyName stateFile initialLookback overlap maxCatchUp
+`)
+
+// visibleBelow lists settings with a common name that are only visible below
+// certain settings: references to Kubernetes Secrets and label selectors.
+var visibleBelow = map[string]map[string]bool{
+	"key":      keySet(`username password credentialsSecret caSecret certSecret keySecret matchExpressions`),
+	"name":     keySet(`username password credentialsSecret caSecret certSecret keySecret`),
+	"operator": keySet(`matchExpressions`),
+	"values":   keySet(`matchExpressions`),
+}
+
+// openMaps are settings whose own keys are free text and whose values are no
+// secrets. closedMaps are free text too, but can carry credentials.
+var (
+	openMaps   = keySet(`matchLabels labels`)
+	closedMaps = keySet(`params headers`)
+)
+
+func keySet(names string) map[string]bool {
+	set := map[string]bool{}
+	for _, name := range strings.Fields(names) {
+		set[strings.ToLower(name)] = true
+	}
+	return set
+}
+
+var (
+	urlUserinfo = regexp.MustCompile(`//[^/@\s]*@`)
+	urlQuery    = regexp.MustCompile(`([?&][^=&\s]+)=[^&\s]*`)
+	// Settings that can hold a URL or a part of one.
+	urlKeys = keySet(`address addresses endpoint path`)
+)
+
+func renderScrapeConfig(cfg map[string]interface{}) string {
+	plain := map[interface{}]interface{}{}
+	for k, v := range cfg {
+		plain[k] = v
+	}
+	out, err := yaml.Marshal(redact(place{}, plain))
+	if err != nil {
+		return "Failed to render the scrape configuration"
+	}
+	return "# Scrape configuration in use, without comments.\n# " + hidden + " marks a value that is not sent to the web console.\n" + string(out)
+}
+
+// place is where a value stands in the configuration. The items of a list have
+// the place of the list.
+type place struct {
+	parent, key  string // lower case
+	open, closed bool   // below openMaps or closedMaps
+}
+
+func (p place) below(key string) place {
+	return place{
+		parent: p.key,
+		key:    strings.ToLower(key),
+		open:   p.open || openMaps[p.key],
+		closed: p.closed || closedMaps[p.key],
+	}
+}
+
+func (p place) visible() bool {
+	if p.closed {
+		return false
+	}
+	return p.open || visibleKeys[p.key] || visibleBelow[p.key][p.parent]
+}
+
+func redact(p place, value interface{}) interface{} {
+	switch v := value.(type) {
+	case map[interface{}]interface{}:
+		out := make(map[interface{}]interface{}, len(v))
+		for k, child := range v {
+			key := fmt.Sprint(k)
+			out[key] = redact(p.below(key), child)
+		}
+		return out
+	case map[string]interface{}:
+		out := make(map[interface{}]interface{}, len(v))
+		for key, child := range v {
+			out[key] = redact(p.below(key), child)
+		}
+		return out
+	case []interface{}:
+		out := make([]interface{}, len(v))
+		for i, child := range v {
+			out[i] = redact(p, child)
+		}
+		return out
+	case nil:
+		return nil
+	case string:
+		if v == "" || !p.visible() {
+			break
+		}
+		if urlKeys[p.key] {
+			v = urlUserinfo.ReplaceAllString(v, "//"+hidden+"@")
+			v = urlQuery.ReplaceAllString(v, "$1="+hidden)
+		}
+		return v
+	}
+	if value == "" || p.visible() {
+		return value
+	}
+	return hidden
+}
