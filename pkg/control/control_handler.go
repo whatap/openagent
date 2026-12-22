@@ -251,11 +251,6 @@ func mergeWriteConfig(newValues map[string]string) {
 func processAgentLogList(p *pack.ParamPack) {
 	m := value.NewMapValue()
 
-	// Documents about the configuration in use, readable like a log file
-	for name, size := range webview.List() {
-		m.Put(name, value.NewDecimalValue(size))
-	}
-
 	// Use the appLogger's GetLogFiles which matches OPEN-AGENT-open-*.log pattern
 	if appLogger != nil {
 		logFiles := appLogger.GetLogFiles()
@@ -270,6 +265,11 @@ func processAgentLogList(p *pack.ParamPack) {
 
 	// Also include whatap-boot-*.log files (boot logger uses different prefix)
 	addLogFilesByPrefix(m, "whatap-boot")
+
+	// Documents about the configuration in use, readable like a log file
+	for name, size := range webview.List() {
+		m.Put(name, value.NewDecimalValue(size))
+	}
 
 	p.Put("files", m)
 }

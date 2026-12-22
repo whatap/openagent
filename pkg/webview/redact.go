@@ -49,13 +49,21 @@ func keySet(names string) map[string]bool {
 }
 
 var (
-	urlUserinfo = regexp.MustCompile(`//[^/@\s]*@`)
-	urlQuery    = regexp.MustCompile(`([?&][^=&\s]+)=[^&\s]*`)
 	// Settings that can hold a URL or a part of one.
-	urlKeys = keySet(`address addresses endpoint path`)
+	urlKeys     = keySet(`address addresses endpoint path`)
+	urlUserinfo = regexp.MustCompile(`^(\s*[A-Za-z][A-Za-z0-9+.-]*://)?.*@`)
+	// Settings that hold a name. A credential in the wrong place, for example
+	// "type: Bearer <token>", does not look like one.
+	nameKeys  = keySet(`type credentialsEnv`)
+	plainName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
-func renderScrapeConfig(cfg map[string]interface{}) string {
+func renderScrapeConfig(cfg map[string]interface{}) (text string) {
+	defer func() {
+		if recover() != nil {
+			text = "Failed to render the scrape configuration"
+		}
+	}()
 	plain := map[interface{}]interface{}{}
 	for k, v := range cfg {
 		plain[k] = v
@@ -71,14 +79,14 @@ func renderScrapeConfig(cfg map[string]interface{}) string {
 // the place of the list.
 type place struct {
 	parent, key  string // lower case
-	open, closed bool   // below openMaps or closedMaps
+	open, closed bool   // in one of openMaps, anywhere below one of closedMaps
 }
 
 func (p place) below(key string) place {
 	return place{
 		parent: p.key,
 		key:    strings.ToLower(key),
-		open:   p.open || openMaps[p.key],
+		open:   openMaps[p.key],
 		closed: p.closed || closedMaps[p.key],
 	}
 }
@@ -118,8 +126,10 @@ func redact(p place, value interface{}) interface{} {
 			break
 		}
 		if urlKeys[p.key] {
-			v = urlUserinfo.ReplaceAllString(v, "//"+hidden+"@")
-			v = urlQuery.ReplaceAllString(v, "$1="+hidden)
+			return hideQuery(urlUserinfo.ReplaceAllString(v, "${1}"+hidden+"@"))
+		}
+		if nameKeys[p.key] && !p.open && !plainName.MatchString(v) {
+			return hidden
 		}
 		return v
 	}
@@ -127,4 +137,22 @@ func redact(p place, value interface{}) interface{} {
 		return value
 	}
 	return hidden
+}
+
+// hideQuery hides what follows the first ?, ; or # except for the names of
+// parameters.
+func hideQuery(v string) string {
+	i := strings.IndexAny(v, "?;#")
+	if i < 0 {
+		return v
+	}
+	parts := strings.FieldsFunc(v[i+1:], func(c rune) bool { return strings.ContainsRune("&;?#", c) })
+	for j, part := range parts {
+		if name, _, found := strings.Cut(part, "="); found && name != "" {
+			parts[j] = name + "=" + hidden
+		} else {
+			parts[j] = hidden
+		}
+	}
+	return v[:i+1] + strings.Join(parts, "&")
 }
