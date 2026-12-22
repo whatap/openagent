@@ -844,6 +844,25 @@ features:
 이 설정은 kube-system 네임스페이스에서 component=apiserver 및 provider=kubernetes 레이블을 가진 서비스를 찾아 해당 서비스의 엔드포인트에서 메트릭을 수집합니다.<br>
 metricRelabelConfigs를 사용하여 apiserver_request_total 메트릭만 수집하고, verb 레이블을 http_verb 레이블로 변환하며, 모든 메트릭에 metric_src="whatap-open-agent" 정적 레이블을 추가하도록 지정할 수 있습니다.
 
+## 웹에서 수집 설정과 exporter 상태 보기
+
+서버에 접속하지 않고 와탭 웹의 OpenMetrics **에이전트 로그** 화면에서 아래 문서를 볼 수 있습니다. 로그 파일 목록에 함께 나옵니다.
+
+| 이름 | 내용 |
+|---|---|
+| `config-scrape_config.yaml` | OpenAgent가 지금 쓰는 수집 설정(주석 제외) |
+| `config-<targetName>-<주소>.yaml` | exporter가 알려 주는 자기 설정 |
+| `status-<targetName>-<주소>.txt` | exporter가 알려 주는 수집 상태(정상, 미지원, 데이터 없음, 오류와 원인) |
+
+- 화면에 에이전트가 나오려면 `whatap.conf`에 `tag_counter_enabled=true`가 있어야 합니다.
+- `config-scrape_config.yaml`은 정해진 항목의 값만 보여 줍니다. 비밀번호, 토큰, 요청 헤더, URL에 든 인증 정보와 매개변수 값, IAM 역할과 그 밖에 정해 두지 않은 항목은 `(hidden)`으로 나옵니다. 인증 정보를 담은 파일 경로, 환경 변수 이름, Kubernetes Secret 이름은 보입니다. 경로, 라벨, relabel 규칙은 적은 그대로 보이므로 여기에 인증 정보를 넣지 마십시오.
+- exporter 문서는 exporter가 `/metrics` 응답 헤더 `X-Whatap-Exporter-Pages`로 `/config`, `/status`를 알려 줄 때만 나옵니다. 지금은 azure_metrics_exporter 1.2.0 이상이 지원합니다.
+- OpenAgent는 exporter가 수집 요청에 응답한 직후에, 수집할 때와 같은 서버와 인증으로 이 문서를 읽어 둡니다. 첫 수집이 끝나면 목록에 나오고, 첫 줄에 읽은 시각이 있습니다. 30초 안에는 다시 읽지 않으며, 한 시간 동안 응답이 없는 exporter의 문서는 목록에서 빠집니다.
+- 메트릭 경로가 `/metrics`로 끝나는 exporter만 읽습니다. 다른 주소로 넘기는 응답(리다이렉트)은 따라가지 않습니다.
+- 문서 하나는 256KB까지, exporter 문서는 모두 50개까지 보여 줍니다.
+- 문서는 항상 처음부터 보여 줍니다. 화면의 끝으로 가기 버튼도 첫 부분을 보여 줍니다.
+- 끄려면 `whatap.conf`에 `web_config_view_enabled=false`를 넣습니다.
+
 ## 수집서버 연결 유지 (whatap.conf)
 
 - `tcp_keepalive_interval_ms`: 전송 큐가 비었을 때 마지막 flush 또는 연결 이후 이 시간 이상 지나면 열린 연결에 `NET_TIME_SYNC`를 보냅니다. 기본값은 **60000ms(60초)**, `0` 또는 음수는 비활성화입니다.

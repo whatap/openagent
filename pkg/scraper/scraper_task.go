@@ -2,6 +2,7 @@ package scraper
 
 import (
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"open-agent/pkg/config"
 	"open-agent/pkg/k8s"
 	"open-agent/pkg/model"
+	"open-agent/pkg/webview"
 	"open-agent/tools/util/logutil"
 )
 
@@ -294,10 +296,21 @@ func (st *ScraperTask) Run() (*model.ScrapeRawData, error) {
 	// Execute the HTTP request
 	httpClient := client.GetInstance()
 	var responseBytes []byte
-	var contentType string
+	var responseHeader http.Header
 	var httpErr error
 
-	responseBytes, contentType, httpErr = httpClient.ExecuteGetWithAuthResponse(formattedURL, st.TLSConfig, st.BasicAuth, st.Authorization, timeout)
+	responseBytes, responseHeader, httpErr = httpClient.ExecuteGetWithAuthHeader(formattedURL, st.TLSConfig, st.BasicAuth, st.Authorization, timeout)
+	contentType := responseHeader.Get("Content-Type")
+
+	// An exporter can name pages about itself, which are then readable on the
+	// agent log page of the web console. They matter most when it answers with
+	// an error, because they tell why.
+	if pages := responseHeader.Get(webview.PagesHeader); pages != "" {
+		tlsConfig, basicAuth, authorization := st.TLSConfig, st.BasicAuth, st.Authorization
+		webview.Refresh(st.TargetName, formattedURL, pages, func(pageURL string) ([]byte, error) {
+			return httpClient.GetPage(pageURL, webview.MaxPage+1, tlsConfig, basicAuth, authorization)
+		})
+	}
 
 	if httpErr != nil {
 		logutil.Infof("SCRAPER", "Failed to collect from target [%s]: %v", st.TargetName, httpErr)
