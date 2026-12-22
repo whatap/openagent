@@ -39,6 +39,12 @@ features:
         authorization: {type: Bearer SECRET17, credentialsEnv: eyJ.SECRET18}
         labels: {team: infra, type: a b, nested: {password: SECRET19}}
       - address: "192.0.2.2:9276?SECRET20&a=SECRET21#SECRET22"
+        path: /metrics?SECRET25==
+        authorization: {type: Bearer, credentials:SECRET23}
+        basicAuth: {aSECRET24thatIsMuchLongerThanTheNameOfASetting}
+        tlsConfig: {eyJ.SECRET28}
+        params: {"match[]": [SECRET26], "SECRET27=": x}
+        labels: {app.kubernetes.io/part-of: monitoring}
       selector:
         matchLabels: {app: web}
         matchExpressions: [{key: tier, operator: In, values: [front]}]
@@ -68,6 +74,7 @@ func TestScrapeConfigShowsSettingsWithoutSecrets(t *testing.T) {
 		"name: login-secret", "key: user", "passwordFile: /etc/pass", "credentialsEnv: SCRAPE_TOKEN", "type: Bearer", "insecureSkipVerify: true",
 		"regex: azure_.*", "app: web", "key: tier", "- front", "- ap-northeast-2", "roleArn: (hidden)", "X-Api-Key: (hidden)", "password: (hidden)",
 		"address: (hidden)@192.0.2.1:9276", "path: /metrics;(hidden)", "address: 192.0.2.2:9276?(hidden)&a=(hidden)&(hidden)", "team: infra", "type: a b",
+		"path: /metrics?(hidden)", "match[]:", "app.kubernetes.io/part-of: monitoring", "(hidden): null",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing %q in:\n%s", want, text)
@@ -154,6 +161,7 @@ func TestExporterPages(t *testing.T) {
 // needed for the request, but not shown.
 func TestPageIsNextToTheMetrics(t *testing.T) {
 	for metrics, want := range map[string]string{
+		"http://h:1/azure-metrics": "", "http://h:1/team%2Fa/metrics": "", "http://h:1/app;id=PW/metrics": "http://h:1/app;id=PW/status",
 		"http://h:1": "http://h:1/status", "http://h:1/metrics/": "http://h:1/status", "http://h:1/a/b/metrics": "http://h:1/a/b/status",
 		"http://user:PW@h:1/metrics?token=PW": "http://user:PW@h:1/status?token=PW",
 	} {
@@ -161,6 +169,9 @@ func TestPageIsNextToTheMetrics(t *testing.T) {
 		v.scrape(t, "a", metrics, "/status", func(u string) ([]byte, error) { got = u; return nil, errors.New("refused") })
 		if got != want {
 			t.Errorf("%s: read %s, want %s", metrics, got, want)
+		}
+		if want == "" {
+			continue
 		}
 		if text := v.text(t, "status-a-h_1.txt"); strings.Contains(text, "PW") || !strings.Contains(text, "refused") {
 			t.Errorf("%s: text = %q", metrics, text)

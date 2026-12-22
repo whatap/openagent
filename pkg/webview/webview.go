@@ -126,7 +126,13 @@ func (v *View) setScrapeConfig(source func() map[string]interface{}) {
 
 func (v *View) refresh(targetName, targetURL, header string, fetch Fetch) {
 	target, err := url.Parse(targetURL)
-	if err != nil || target.Host == "" {
+	if err != nil || target.Host == "" || target.RawPath != "" {
+		return
+	}
+	// The pages are next to the metrics. Behind a gateway, another path can lead
+	// to another server.
+	dir, last := path.Split(strings.TrimSuffix(target.Path, "/"))
+	if last != "" && last != "metrics" {
 		return
 	}
 	v.mu.Lock()
@@ -138,10 +144,8 @@ func (v *View) refresh(targetName, targetURL, header string, fetch Fetch) {
 		if !ok {
 			continue
 		}
-		// The page is next to the metrics: behind a proxy, another path can lead
-		// to another server.
 		u := *target
-		u.Path, u.RawPath, u.Fragment = path.Join("/", path.Dir(strings.TrimSuffix(target.Path, "/")), page), "", ""
+		u.Path, u.Fragment = path.Join("/", dir, page), ""
 		d := v.page(targetName, &u, format)
 		if d == nil {
 			continue
@@ -167,7 +171,7 @@ var unsafeName = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
 
 // page returns the document of a page, or nil when there are too many.
 func (v *View) page(targetName string, u *url.URL, format string) *document {
-	key := targetName + " " + address(u)
+	key := targetName + " " + u.Scheme + "://" + u.Host + u.Path
 	if d := v.pages[key]; d != nil {
 		return d
 	}
@@ -201,7 +205,7 @@ func (v *View) find(name string) *document {
 
 // address is a URL without anything that could be a credential.
 func address(u *url.URL) string {
-	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}).String()
+	return hideQuery((&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}).String())
 }
 
 func (v *View) readPage(d *document, u url.URL, at time.Time, fetch Fetch) {

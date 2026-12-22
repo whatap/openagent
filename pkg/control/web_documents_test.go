@@ -35,14 +35,18 @@ func exporter(t *testing.T, metricsStatus int, page http.HandlerFunc) *httptest.
 	return server
 }
 
-func scrape(t *testing.T, name string, server *httptest.Server) error {
+// scrape gives every server a target name of its own, because the documents
+// outlive the test.
+func scrape(t *testing.T, server *httptest.Server) (target string, err error) {
 	t.Helper()
-	_, err := scraper.NewStaticEndpointsScraperTask(name, server.URL+"/metrics", "/metrics", "http", nil, nil, nil).Run()
-	return err
+	target = "t" + server.URL[strings.LastIndex(server.URL, ":")+1:]
+	_, err = scraper.NewStaticEndpointsScraperTask(target, server.URL+"/metrics", "/metrics", "http", nil, nil, nil).Run()
+	return target, err
 }
 
 // logPage asks for the list and for the start of every document, like the web
-// console does. Documents of other tests are left out.
+// console does. It returns the config and the status page of the target and the
+// scrape configuration.
 func logPage(t *testing.T, target string) map[string]string {
 	t.Helper()
 	list := pack.NewParamPack()
@@ -51,7 +55,9 @@ func logPage(t *testing.T, target string) map[string]string {
 	for keys := files.Keys(); keys.HasMoreElements(); {
 		name := keys.NextString()
 		kind, rest, _ := strings.Cut(name, "-")
-		if name != "config-scrape_config.yaml" && !strings.HasPrefix(rest, target+"-") {
+		if name == "config-scrape_config.yaml" {
+			kind = "scrape_config"
+		} else if !strings.HasPrefix(rest, target+"-") {
 			continue
 		}
 		read := pack.NewParamPack()
@@ -59,9 +65,9 @@ func logPage(t *testing.T, target string) map[string]string {
 		read.PutLong("pos", -1)
 		read.PutLong("length", 8000)
 		processAgentLogRead(read)
-		texts[kind+" "+strings.SplitN(rest, "-", 2)[0]] = read.GetString("text")
-		if files.GetLong(name) != int64(len(read.GetString("text"))) || read.GetLong("next") != -1 {
-			t.Errorf("%s: size %d, text %q, next %d", name, files.GetLong(name), read.GetString("text"), read.GetLong("next"))
+		texts[kind] = read.GetString("text")
+		if files.GetLong(name) != int64(len(texts[kind])) || read.GetLong("next") != -1 {
+			t.Errorf("%s: size %d, text %q, next %d", name, files.GetLong(name), texts[kind], read.GetLong("next"))
 		}
 	}
 	return texts
@@ -72,7 +78,7 @@ func documents(t *testing.T, target string) map[string]string {
 	t.Helper()
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
 		texts := logPage(t, target)
-		if texts["config "+target] != "" && texts["status "+target] != "" {
+		if texts["config"] != "" && texts["status"] != "" {
 			return texts
 		}
 		if time.Now().After(deadline) {
@@ -90,14 +96,15 @@ func TestLogPageShowsConfigurationAndExporterStatus(t *testing.T) {
 	webview.SetScrapeConfig(func() map[string]interface{} {
 		return map[string]interface{}{"features": map[interface{}]interface{}{"password": "SECRET"}}
 	})
-	if err := scrape(t, "azure", server); err != nil {
+	target, err := scrape(t, server)
+	if err != nil {
 		t.Fatal(err)
 	}
-	found := documents(t, "azure")
-	if !strings.HasSuffix(found["status azure"], "\nconfigured metrics: 100, ok 90") || !strings.HasSuffix(found["config azure"], "\nclient_secret: (set)") {
+	found := documents(t, target)
+	if !strings.HasSuffix(found["status"], "\nconfigured metrics: 100, ok 90") || !strings.HasSuffix(found["config"], "\nclient_secret: (set)") {
 		t.Errorf("exporter documents = %v", found)
 	}
-	if text := found["config scrape_config.yaml"]; !strings.Contains(text, "password: (hidden)") || strings.Contains(text, "SECRET") {
+	if text := found["scrape_config"]; !strings.Contains(text, "password: (hidden)") || strings.Contains(text, "SECRET") {
 		t.Errorf("scrape configuration = %q", text)
 	}
 }
@@ -106,22 +113,24 @@ func TestFailingExporterTellsWhy(t *testing.T) {
 	server := exporter(t, 500, func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "last collection failed: invalid client secret")
 	})
-	if err := scrape(t, "failing", server); err == nil {
+	target, err := scrape(t, server)
+	if err == nil {
 		t.Fatal("the scrape did not fail")
 	}
-	if text := documents(t, "failing")["status failing"]; !strings.HasSuffix(text, "\nlast collection failed: invalid client secret") {
+	if text := documents(t, target)["status"]; !strings.HasSuffix(text, "\nlast collection failed: invalid client secret") {
 		t.Errorf("status = %q", text)
 	}
 }
 
 func TestLongPageIsCut(t *testing.T) {
 	server := exporter(t, 200, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, strings.Repeat("0123456\n", 1<<17)) })
-	if err := scrape(t, "long", server); err != nil {
+	target, err := scrape(t, server)
+	if err != nil {
 		t.Fatal(err)
 	}
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
 		for name, size := range webview.List() {
-			if strings.HasPrefix(name, "status-long-") {
+			if strings.HasPrefix(name, "status-"+target+"-") {
 				if page, _ := webview.Read(name, size, 100); size > webview.MaxPage+200 || !strings.HasSuffix(page.Text, "(cut)") {
 					t.Errorf("size %d, end of the text %q", size, page.Text)
 				}
@@ -141,10 +150,11 @@ func TestPagesDoNotLeadToOtherServers(t *testing.T) {
 	}))
 	defer internal.Close()
 	server := exporter(t, 200, func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, internal.URL, http.StatusFound) })
-	if err := scrape(t, "redirecting", server); err != nil {
+	target, err := scrape(t, server)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if text := documents(t, "redirecting")["status redirecting"]; !strings.Contains(text, "302") || strings.Contains(text, "INTERNAL") || asked.Load() {
+	if text := documents(t, target)["status"]; !strings.Contains(text, "302") || strings.Contains(text, "INTERNAL") || asked.Load() {
 		t.Errorf("status = %q, other server asked = %v", text, asked.Load())
 	}
 }
@@ -156,11 +166,12 @@ func TestHangingExporterDoesNotDelayTheLogPage(t *testing.T) {
 	server := exporter(t, 200, func(w http.ResponseWriter, r *http.Request) { <-release })
 	defer close(release)
 	started := time.Now()
-	if err := scrape(t, "hanging", server); err != nil {
+	target, err := scrape(t, server)
+	if err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 20; i++ {
-		logPage(t, "hanging")
+		logPage(t, target)
 	}
 	if d := time.Since(started); d > time.Second {
 		t.Errorf("a scrape and 20 visits of the page took %v", d)
@@ -172,7 +183,7 @@ func TestDocumentsCanBeTurnedOff(t *testing.T) {
 	server := exporter(t, 200, func(w http.ResponseWriter, r *http.Request) { asked.Store(true) })
 	webview.SetScrapeConfig(func() map[string]interface{} { return nil })
 	t.Setenv("web_config_view_enabled", "false")
-	if err := scrape(t, "off", server); err != nil {
+	if _, err := scrape(t, server); err != nil {
 		t.Fatal(err)
 	}
 	if docs := webview.List(); len(docs) != 0 {

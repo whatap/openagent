@@ -56,6 +56,10 @@ var (
 	// "type: Bearer <token>", does not look like one.
 	nameKeys  = keySet(`type credentialsEnv`)
 	plainName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	// A credential also ends up in a key, when a space or the name is missing:
+	// "{credentials:<token>}" or "{<token>}".
+	settingName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,30}$`)
+	paramName   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.\[\]-]{0,30}$`)
 )
 
 func renderScrapeConfig(cfg map[string]interface{}) (text string) {
@@ -98,19 +102,27 @@ func (p place) visible() bool {
 	return p.open || visibleKeys[p.key] || visibleBelow[p.key][p.parent]
 }
 
+// name returns how a key of the map at this place is shown.
+func (p place) name(key string) string {
+	if openMaps[p.key] || settingName.MatchString(key) || closedMaps[p.key] && paramName.MatchString(key) {
+		return key
+	}
+	return hidden
+}
+
 func redact(p place, value interface{}) interface{} {
 	switch v := value.(type) {
 	case map[interface{}]interface{}:
 		out := make(map[interface{}]interface{}, len(v))
 		for k, child := range v {
 			key := fmt.Sprint(k)
-			out[key] = redact(p.below(key), child)
+			out[p.name(key)] = redact(p.below(key), child)
 		}
 		return out
 	case map[string]interface{}:
 		out := make(map[interface{}]interface{}, len(v))
 		for key, child := range v {
-			out[key] = redact(p.below(key), child)
+			out[p.name(key)] = redact(p.below(key), child)
 		}
 		return out
 	case []interface{}:
@@ -148,7 +160,8 @@ func hideQuery(v string) string {
 	}
 	parts := strings.FieldsFunc(v[i+1:], func(c rune) bool { return strings.ContainsRune("&;?#", c) })
 	for j, part := range parts {
-		if name, _, found := strings.Cut(part, "="); found && name != "" {
+		// A token can end with =, only a name is followed by a value.
+		if name, value, _ := strings.Cut(part, "="); strings.Trim(value, "=") != "" {
 			parts[j] = name + "=" + hidden
 		} else {
 			parts[j] = hidden
