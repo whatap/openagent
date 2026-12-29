@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"open-agent/pkg/config"
+	"open-agent/pkg/webview"
 	"open-agent/tools/util/logutil"
 
 	"github.com/whatap/gointernal/net/secure"
@@ -265,6 +266,11 @@ func processAgentLogList(p *pack.ParamPack) {
 	// Also include whatap-boot-*.log files (boot logger uses different prefix)
 	addLogFilesByPrefix(m, "whatap-boot")
 
+	// Documents about the configuration in use, readable like a log file
+	for name, size := range webview.List() {
+		m.Put(name, value.NewDecimalValue(size))
+	}
+
 	p.Put("files", m)
 }
 
@@ -332,6 +338,13 @@ func processAgentLogRead(p *pack.ParamPack) {
 	// Security: prevent directory traversal
 	if strings.Contains(file, "..") || strings.Contains(file, "/") || strings.Contains(file, "\\") {
 		logutil.Println("WA811-05", "AGENT_LOG_READ invalid file path: ", file)
+		return
+	}
+
+	if page, ok := webview.Read(file, endpos, length); ok {
+		p.PutLong("before", page.Before)
+		p.PutLong("next", page.Next)
+		p.PutString("text", page.Text)
 		return
 	}
 

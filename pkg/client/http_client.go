@@ -3,9 +3,12 @@ package client
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
+	"io"
 	"io/ioutil"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -137,6 +140,8 @@ func (c *TLSConfig) Validate() error {
 // HTTPClient is responsible for making HTTP requests to scrape metrics from targets
 type HTTPClient struct {
 	client *http.Client
+	// pageLimit is set by GetPage.
+	pageLimit int64
 }
 
 var instance *HTTPClient
@@ -350,6 +355,25 @@ func (c *HTTPClient) ExecuteGetWithAuth(targetURL string, tlsConfig *TLSConfig, 
 // body together with the response Content-Type, allowing callers to perform
 // content negotiation (e.g. Prometheus protobuf vs. text exposition).
 func (c *HTTPClient) ExecuteGetWithAuthResponse(targetURL string, tlsConfig *TLSConfig, basicAuth *configPkg.BasicAuthConfig, authorization *configPkg.AuthorizationConfig, timeout time.Duration) ([]byte, string, error) {
+	body, header, err := c.ExecuteGetWithAuthHeader(targetURL, tlsConfig, basicAuth, authorization, timeout)
+	if err != nil {
+		return nil, "", err
+	}
+	return body, header.Get("Content-Type"), nil
+}
+
+// GetPage reads up to limit bytes of a page that a person gets to see. A
+// redirect is an error: it could lead to a server that only the agent reaches.
+func (c *HTTPClient) GetPage(pageURL string, limit int64, tlsConfig *TLSConfig, basicAuth *configPkg.BasicAuthConfig, authorization *configPkg.AuthorizationConfig) ([]byte, error) {
+	page := &HTTPClient{client: c.client, pageLimit: limit}
+	body, _, err := page.ExecuteGetWithAuthHeader(pageURL, tlsConfig, basicAuth, authorization, 0)
+	return body, err
+}
+
+// ExecuteGetWithAuthHeader scrapes the target and returns the raw response body
+// together with the response headers. The headers are also returned when the
+// target answered with an HTTP error.
+func (c *HTTPClient) ExecuteGetWithAuthHeader(targetURL string, tlsConfig *TLSConfig, basicAuth *configPkg.BasicAuthConfig, authorization *configPkg.AuthorizationConfig, timeout time.Duration) ([]byte, http.Header, error) {
 	formattedURL := FormatURL(targetURL)
 	// Log the request
 	if configPkg.IsDebugEnabled() {
@@ -358,7 +382,7 @@ func (c *HTTPClient) ExecuteGetWithAuthResponse(targetURL string, tlsConfig *TLS
 
 	req, err := http.NewRequest("GET", formattedURL, nil)
 	if err != nil {
-		return nil, "", fmt.Errorf("error creating request: %v", err)
+		return nil, nil, fmt.Errorf("error creating request: %v", err)
 	}
 
 	// Authentication
@@ -455,7 +479,7 @@ func (c *HTTPClient) ExecuteGetWithAuthResponse(targetURL string, tlsConfig *TLS
 	if tlsConfig != nil {
 		// Validate TLS configuration
 		if err := tlsConfig.Validate(); err != nil {
-			return nil, "", fmt.Errorf("invalid TLS configuration: %v", err)
+			return nil, nil, fmt.Errorf("invalid TLS configuration: %v", err)
 		}
 
 		if configPkg.IsDebugEnabled() {
@@ -616,12 +640,21 @@ func (c *HTTPClient) ExecuteGetWithAuthResponse(targetURL string, tlsConfig *TLS
 		logutil.Debugf("HTTP_CLIENT", "Sending HTTP request to %s", formattedURL)
 	}
 
+	if c.pageLimit > 0 {
+		direct := *client
+		direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &direct
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		if configPkg.IsDebugEnabled() {
 			logutil.Debugf("HTTP_CLIENT", "HTTP request failed: %v", err)
 		}
-		return nil, "", fmt.Errorf("error executing request: %v", err)
+		var urlErr *url.Error
+		if c.pageLimit > 0 && errors.As(err, &urlErr) {
+			err = urlErr.Err // without the URL, which can hold credentials
+		}
+		return nil, nil, fmt.Errorf("error executing request: %v", err)
 	}
 	defer resp.Body.Close()
 
@@ -632,12 +665,16 @@ func (c *HTTPClient) ExecuteGetWithAuthResponse(targetURL string, tlsConfig *TLS
 		logutil.Debugf("HTTP_CLIENT", "Response Headers: %v", resp.Header)
 	}
 
-	body, err := ioutil.ReadAll(resp.Body)
+	var content io.Reader = resp.Body
+	if c.pageLimit > 0 {
+		content = io.LimitReader(content, c.pageLimit)
+	}
+	body, err := ioutil.ReadAll(content)
 	if err != nil {
 		if configPkg.IsDebugEnabled() {
 			logutil.Debugf("HTTP_CLIENT", "Error reading response body: %v", err)
 		}
-		return nil, "", fmt.Errorf("error reading response body: %v", err)
+		return nil, nil, fmt.Errorf("error reading response body: %v", err)
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -645,7 +682,7 @@ func (c *HTTPClient) ExecuteGetWithAuthResponse(targetURL string, tlsConfig *TLS
 			logutil.Debugf("HTTP_CLIENT", "HTTP error: %d %s", resp.StatusCode, resp.Status)
 			logutil.Debugf("HTTP_CLIENT", "Response body: %s", string(body))
 		}
-		return nil, "", fmt.Errorf("HTTP error: %d %s", resp.StatusCode, resp.Status)
+		return nil, resp.Header, fmt.Errorf("HTTP error: %d %s", resp.StatusCode, resp.Status)
 	}
 
 	// Log the response body length if debug is enabled
@@ -659,5 +696,5 @@ func (c *HTTPClient) ExecuteGetWithAuthResponse(targetURL string, tlsConfig *TLS
 		logutil.Debugf("HTTP_CLIENT", "Response body preview: %s", preview)
 	}
 
-	return body, resp.Header.Get("Content-Type"), nil
+	return body, resp.Header, nil
 }

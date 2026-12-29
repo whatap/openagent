@@ -13,6 +13,7 @@ import (
 	"open-agent/pkg/processor"
 	"open-agent/pkg/scraper"
 	"open-agent/pkg/sender"
+	"open-agent/pkg/webview"
 	"open-agent/tools/util/logutil"
 	"os"
 	"strconv"
@@ -254,6 +255,9 @@ func BootOpenAgent(version, commitHash, buildTime string, logger *logfile.FileLo
 		logutil.Infoln("BootOpenAgent", "Failed to create configuration manager. Please ensure scrape_config.yaml exists.")
 		return
 	}
+
+	// The configuration in use, without secrets, on the agent log page of the web console
+	webview.SetScrapeConfig(configManager.GetConfig)
 
 	// AWS RDS events (features.openAgent.awsRdsEvents) and AWS Health events
 	// (features.openAgent.awsHealthEvents) in the agency's formats. Each is
