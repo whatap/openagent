@@ -84,14 +84,15 @@ func NewLogger() *Logger {
 
 // isBareInfoCommand reports whether the process was invoked as a lightweight
 // info command (e.g. `openagent version`) that must produce clean stdout.
-// "rds-events-dryrun" (rdsevent.DryRunCommand) prints JSON on stdout, so its
-// log lines must stay on stderr as well.
+// "rds-events-dryrun" (rdsevent.DryRunCommand) and "health-events-dryrun"
+// (healthevent.DryRunCommand) print JSON on stdout, so their log lines must
+// stay on stderr as well.
 func isBareInfoCommand() bool {
 	if len(os.Args) < 2 {
 		return false
 	}
 	switch os.Args[1] {
-	case "version", "-v", "--version", "rds-events-dryrun":
+	case "version", "-v", "--version", "rds-events-dryrun", "health-events-dryrun":
 		return true
 	}
 	return false
